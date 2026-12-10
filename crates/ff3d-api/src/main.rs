@@ -14,7 +14,7 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     net::SocketAddr,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, RwLock},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -153,7 +153,7 @@ impl ApiError {
     }
 }
 
-fn load_store(path: &Path) -> Result<Store, ApiError> {
+fn load_store(path: &std::path::Path) -> Result<Store, ApiError> {
     if !path.exists() {
         return Ok(Store::default());
     }
@@ -181,7 +181,7 @@ fn load_store(path: &Path) -> Result<Store, ApiError> {
     Ok(store)
 }
 
-fn persist_store(path: &Path, store: &Store) -> Result<(), ApiError> {
+fn persist_store(path: &std::path::Path, store: &Store) -> Result<(), ApiError> {
     if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|error| ApiError::internal(format!("create store directory: {error}")))?;
     }
