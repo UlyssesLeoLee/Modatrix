@@ -651,3 +651,72 @@ mod tests {
         assert!(!constant_time_eq(b"nonempty-token", b""));
     }
 }
+
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+
+    #[test]
+    fn asset_preview_approval_and_commit_records_survive_restart() {
+        let root = env::temp_dir().join(format!("modatrix-store-test-{}", Uuid::new_v4()));
+        let path = root.join("state.json");
+        let asset: AssetDocument =
+            serde_json::from_str(include_str!("../../../examples/demo_asset.json")).unwrap();
+        let asset_id = asset.id;
+        let changeset_id = Uuid::new_v4();
+        let approval_id = Uuid::new_v4();
+        let commit_id = Uuid::new_v4();
+        let candidate_hash = asset_hash(&asset).unwrap();
+
+        let mut store = Store::default();
+        store.history.insert(asset_id, vec![asset.clone()]);
+        store.assets.insert(asset_id, asset.clone());
+        store.pending.insert(changeset_id, PendingChangeSet {
+            asset_id,
+            base_version: asset.version,
+            candidate: asset.clone(),
+            idempotency_key: "persisted-preview-key".into(),
+            candidate_sha256: candidate_hash.clone(),
+        });
+        store.approvals.insert(approval_id, ApprovalReceipt {
+            approval_id,
+            changeset_id,
+            asset_id,
+            base_version: asset.version,
+            candidate_sha256: candidate_hash.clone(),
+            approved_by: "reviewer".into(),
+            note: "persisted approval".into(),
+            status: "approved".into(),
+        });
+        store.commits.insert("persisted-commit-key".into(), CommitReceipt {
+            commit_id,
+            asset_id,
+            previous_version: asset.version,
+            new_version: asset.version + 1,
+            approved_by: "reviewer".into(),
+            idempotency_key: "persisted-commit-key".into(),
+            approval_id,
+            status: "committed".into(),
+        });
+
+        persist_store(&path, &store).unwrap();
+        let restored = load_store(&path).unwrap();
+        assert_eq!(restored.assets.get(&asset_id), Some(&asset));
+        assert_eq!(restored.pending.get(&changeset_id).unwrap().candidate_sha256, candidate_hash);
+        assert_eq!(restored.approvals.get(&approval_id).unwrap().approved_by, "reviewer");
+        assert_eq!(restored.commits.get("persisted-commit-key").unwrap().commit_id, commit_id);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn corrupted_persisted_store_is_rejected() {
+        let root = env::temp_dir().join(format!("modatrix-corrupt-store-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("state.json");
+        fs::write(&path, b"{ this is not json").unwrap();
+        assert!(load_store(&path).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}
