@@ -37,7 +37,7 @@ export FF3D_REVIEWER_TOKEN="replace-with-a-different-reviewer-token-of-at-least-
 cargo run -p ff3d-api
 ```
 
-The API refuses to start when either credential is missing, too short, or identical. The reviewer credential is not given to the AI planner.
+The API refuses to start when either credential is missing, too short, or identical. The reviewer credential is not given to the AI planner. The default JSON snapshot store is `data/modatrix-store.json`; set `FF3D_STORE_PATH` to move it outside the repository. The default JSON snapshot store is `data/modatrix-store.json`; set `FF3D_STORE_PATH` to move it outside the repository.
 
 ## Run the Rust Agent
 
@@ -64,7 +64,7 @@ cargo run -p ff3d-agent -- run \
   --operations-json examples/approved_operations.json
 ```
 
-The Agent fetches the authoritative asset, plans or reads operations, validates them against the domain model, and creates a preview. It never commits automatically.
+The Agent fetches the authoritative asset, plans or reads operations, validates them against the domain model, and creates a preview. It never commits automatically. Run `bash scripts/e2e-api-agent-approval.sh` to exercise API creation, preview, approval, commit and process-restart recovery.
 
 Approval is a separate operation, using a distinct reviewer credential:
 
