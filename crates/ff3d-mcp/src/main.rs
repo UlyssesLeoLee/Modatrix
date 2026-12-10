@@ -11,17 +11,16 @@ use axum::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use clap::{Parser, Subcommand};
 use rmcp::{
-    handler::server::{tool::Parameters, tool::ToolRouter, ServerHandler},
-    model::{CallToolResult, ContentBlock, ServerCapabilities, ServerInfo},
-    tool, tool_handler, tool_router, ErrorData as McpError, ServiceExt,
+    handler::server::wrapper::Parameters,
+    model::{CallToolResult, ContentBlock},
+    schemars::JsonSchema,
+    tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler, ServiceExt,
 };
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     net::SocketAddr,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -71,15 +70,11 @@ struct FeedbackRecord {
 #[derive(Clone)]
 struct ModatrixMcp {
     workspace: PathBuf,
-    router: ToolRouter<Self>,
 }
 
 impl ModatrixMcp {
     fn new(workspace: PathBuf) -> Self {
-        Self {
-            workspace,
-            router: Self::tool_router(),
-        }
+        Self { workspace }
     }
 
     fn latest_manifest(&self) -> Result<serde_json::Value> {
@@ -202,16 +197,12 @@ impl ModatrixMcp {
     }
 }
 
-#[tool_handler]
-impl ServerHandler for ModatrixMcp {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(
-                rmcp::model::Implementation::new("modatrix-mcp", env!("CARGO_PKG_VERSION"))
-                    .with_title("MODATRIX Review Connector"),
-            )
-    }
-}
+#[tool_handler(
+    name = "modatrix",
+    version = "1.0.0",
+    instructions = "MODATRIX visual review connector. Retrieve the latest 2D/3D review images and store feedback. Review tools never modify or commit a 3D asset."
+)]
+impl ServerHandler for ModatrixMcp {}
 
 async fn bearer_auth(
     State(expected): State<Arc<str>>,
@@ -228,13 +219,6 @@ async fn bearer_auth(
     } else {
         Err(StatusCode::UNAUTHORIZED)
     }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.is_empty() || b.is_empty() || a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 async fn serve_http(workspace: PathBuf, bind: SocketAddr) -> Result<()> {
