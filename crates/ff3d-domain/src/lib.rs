@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
+use std::collections::HashSet;
 
 const WEIGHT_EPSILON: f32 = 0.001;
 const QUAT_EPSILON: f32 = 0.002;
@@ -143,6 +144,21 @@ impl AssetDocument {
             }
         }
 
+        // The parent relation must be a forest. A locally valid parent index can still
+        // participate in a multi-joint cycle, so validate every ancestry chain.
+        for start in 0..self.skeleton.joints.len() {
+            let mut visited = HashSet::new();
+            let mut cursor = Some(start);
+            while let Some(index) = cursor {
+                if !visited.insert(index) {
+                    return Err(DomainError::InvalidAsset(format!(
+                        "skeleton contains a parent cycle reachable from joint {start}"
+                    )));
+                }
+                cursor = self.skeleton.joints[index].parent_index;
+            }
+        }
+
         for mesh in &self.meshes {
             if mesh.name.trim().is_empty() {
                 return Err(DomainError::InvalidAsset("mesh name is empty".into()));
@@ -170,8 +186,8 @@ impl AssetDocument {
                         )));
                     }
                 }
-                let sum: f32 = vertex.weights.iter().sum();
-                if sum > 0.0 && (sum - 1.0).abs() > WEIGHT_EPSILON {
+                let sum: f64 = vertex.weights.iter().map(|weight| f64::from(*weight)).sum();
+                if sum > 0.0 && (sum - 1.0).abs() > f64::from(WEIGHT_EPSILON) {
                     return Err(DomainError::InvalidAsset(format!(
                         "mesh {} vertex {vertex_index} weights sum to {sum}, expected 1.0",
                         mesh.name
@@ -244,8 +260,15 @@ impl AssetDocument {
                         "MVP supports one to four joint influences per vertex".into()
                     ));
                 }
-                let mut sum = 0.0_f32;
+                let mut sum = 0.0_f64;
+                let mut unique_joints = HashSet::new();
                 for influence in influences {
+                    if !unique_joints.insert(influence.joint_index) {
+                        return Err(DomainError::InvalidOperation(format!(
+                            "joint index {} occurs more than once in the influence list",
+                            influence.joint_index
+                        )));
+                    }
                     if usize::from(influence.joint_index) >= self.skeleton.joints.len() {
                         return Err(DomainError::InvalidOperation(format!(
                             "joint index {} is outside the skeleton",
@@ -255,7 +278,7 @@ impl AssetDocument {
                     if !influence.weight.is_finite() || influence.weight < 0.0 {
                         return Err(DomainError::InvalidOperation("weights must be finite and non-negative".into()));
                     }
-                    sum += influence.weight;
+                    sum += f64::from(influence.weight);
                 }
                 if sum <= f32::EPSILON {
                     return Err(DomainError::InvalidOperation("influence weights must have a positive sum".into()));
@@ -269,7 +292,7 @@ impl AssetDocument {
                 vertex.weights = [0.0; 4];
                 for (slot, influence) in influences.iter().enumerate() {
                     vertex.joint_indices[slot] = influence.joint_index;
-                    vertex.weights[slot] = influence.weight / sum;
+                    vertex.weights[slot] = (f64::from(influence.weight) / sum) as f32;
                 }
             }
             EditOperation::UpsertKeyframe { clip_id, joint_index, channel, time_ms, value } => {
@@ -334,15 +357,20 @@ fn finite4(value: [f32; 4]) -> bool {
     value.iter().all(|component| component.is_finite())
 }
 fn is_unit_quaternion(value: [f32; 4], epsilon: f32) -> bool {
-    let norm = value.iter().map(|component| component * component).sum::<f32>().sqrt();
-    (norm - 1.0).abs() <= epsilon
+    let norm = value.iter().map(|component| f64::from(*component).powi(2)).sum::<f64>().sqrt();
+    (norm - 1.0).abs() <= f64::from(epsilon)
 }
 fn normalize_quaternion(value: [f32; 4]) -> Result<[f32; 4], DomainError> {
-    let norm = value.iter().map(|component| component * component).sum::<f32>().sqrt();
-    if !norm.is_finite() || norm <= f32::EPSILON {
+    let norm = value.iter().map(|component| f64::from(*component).powi(2)).sum::<f64>().sqrt();
+    if !norm.is_finite() || norm <= f64::from(f32::EPSILON) {
         return Err(DomainError::InvalidOperation("rotation quaternion must have non-zero length".into()));
     }
-    Ok([value[0] / norm, value[1] / norm, value[2] / norm, value[3] / norm])
+    Ok([
+        (f64::from(value[0]) / norm) as f32,
+        (f64::from(value[1]) / norm) as f32,
+        (f64::from(value[2]) / norm) as f32,
+        (f64::from(value[3]) / norm) as f32,
+    ])
 }
 
 #[cfg(test)]
@@ -382,6 +410,44 @@ mod tests {
                 }],
             }],
         }
+    }
+
+
+    #[test]
+    fn rejects_multi_joint_skeleton_cycles() {
+        let mut asset = sample_asset();
+        asset.skeleton.joints[0].parent_index = Some(1);
+        asset.skeleton.joints.push(Joint {
+            name: "child".into(),
+            parent_index: Some(0),
+            rest_translation: [0.0, 0.0, 0.0],
+            rest_rotation: [0.0, 0.0, 0.0, 1.0],
+        });
+        assert!(asset.validate().is_err());
+    }
+
+    #[test]
+    fn normalizes_large_finite_skin_weights_without_f32_overflow() {
+        let mut asset = sample_asset();
+        asset.skeleton.joints.push(Joint {
+            name: "second".into(),
+            parent_index: Some(0),
+            rest_translation: [0.0, 0.0, 0.0],
+            rest_rotation: [0.0, 0.0, 0.0, 1.0],
+        });
+        let operation = EditOperation::SetSkinWeights {
+            mesh_id: Uuid::from_u128(2),
+            vertex_index: 0,
+            influences: vec![
+                Influence { joint_index: 0, weight: 3.0e38 },
+                Influence { joint_index: 1, weight: 3.0e38 },
+            ],
+        };
+        let updated = asset.apply_operations(&[operation]).unwrap();
+        let weights = updated.meshes[0].vertices[0].weights;
+        assert!((weights[0] - 0.5).abs() < 0.001);
+        assert!((weights[1] - 0.5).abs() < 0.001);
+        assert!((weights.iter().sum::<f32>() - 1.0).abs() < 0.001);
     }
 
     #[test]
