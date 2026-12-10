@@ -1,0 +1,13 @@
+{
+  "operations": [
+    {
+      "kind": "set_skin_weights",
+      "mesh_id": "22222222-2222-4222-8222-222222222222",
+      "vertex_index": 1,
+      "influences": [
+        { "joint_index": 0, "weight": 0.25 },
+        { "joint_index": 1, "weight": 0.75 }
+      ]
+    }
+  ]
+}
