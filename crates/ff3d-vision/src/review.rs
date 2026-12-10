@@ -191,8 +191,10 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() { fs::create_dir_all(parent)?; }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
     }
     let temporary = path.with_extension(format!("tmp-{}", Uuid::new_v4()));
     fs::write(&temporary, bytes)?;
