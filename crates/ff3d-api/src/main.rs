@@ -381,7 +381,7 @@ async fn preview_changeset(
         idempotency_key: request.idempotency_key.clone(),
         candidate_sha256: candidate_sha256.clone(),
     });
-    Ok((StatusCode::CREATED, Json(PreviewResponse {
+    let response = (StatusCode::CREATED, Json(PreviewResponse {
         changeset_id,
         asset_id,
         base_version: request.base_version,
@@ -390,12 +390,10 @@ async fn preview_changeset(
         candidate_sha256,
         candidate,
         status: "preview_ready",
-    })))
-    .map(|response| {
-        persist_store(&state.store_path, &candidate_store)?;
-        *store_guard = candidate_store;
-        Ok(response)
-    })?
+    }));
+    persist_store(&state.store_path, &candidate_store)?;
+    *store_guard = candidate_store;
+    Ok(response)
 }
 
 async fn approve_changeset(
