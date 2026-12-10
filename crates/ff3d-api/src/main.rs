@@ -388,13 +388,14 @@ async fn commit_changeset(
     committed.version = previous_version.checked_add(1)
         .ok_or_else(|| ApiError::conflict("asset version counter exhausted"))?;
     committed.validate().map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let new_version = committed.version;
     store.assets.insert(asset_id, committed.clone());
     store.history.entry(asset_id).or_default().push(committed);
     let receipt = CommitReceipt {
         commit_id: Uuid::new_v4(),
         asset_id,
         previous_version,
-        new_version: committed.version,
+        new_version,
         approved_by: request.approved_by,
         idempotency_key: request.idempotency_key.clone(),
         approval_id: request.approval_id,
@@ -448,4 +449,19 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(address).await.expect("bind API listener");
     tracing::info!(%address, "FrameForge 3D Rust API listening");
     axum::serve(listener, app).await.expect("serve API");
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::constant_time_eq;
+
+    #[test]
+    fn api_tokens_require_exact_nonempty_match() {
+        let token = b"0123456789abcdef0123456789abcdef";
+        assert!(constant_time_eq(token, token));
+        assert!(!constant_time_eq(token, b"0123456789abcdef0123456789abcdeg"));
+        assert!(!constant_time_eq(token, b""));
+        assert!(!constant_time_eq(b"", b""));
+    }
 }
