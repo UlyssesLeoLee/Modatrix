@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/ff3d-domain", "crates/ff3d-api", "crates/ff3d-agent"]
-default-members = ["crates/ff3d-domain", "crates/ff3d-api"]
+default-members = ["crates/ff3d-domain", "crates/ff3d-api", "crates/ff3d-agent"]
 
 [workspace.package]
 version = "0.1.0"
