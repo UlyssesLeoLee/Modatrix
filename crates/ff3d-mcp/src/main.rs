@@ -287,3 +287,71 @@ mod tests {
         assert!(!matches!("critical", "info" | "low" | "medium" | "high" | "blocker"));
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_workspace() -> PathBuf {
+        let path = std::env::temp_dir().join(format!("modatrix-mcp-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn bundle_tool_returns_manifest_and_three_images_and_feedback_is_persisted() {
+        let workspace = temp_workspace();
+        let manifest = serde_json::json!({
+            "bundle_id": "bundle-e2e",
+            "reference_file": "latest_reference.png",
+            "rendered_file": "latest_rendered.png",
+            "overlay_file": "latest_overlay.png",
+            "static_only": true
+        });
+        fs::write(workspace.join("latest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        fs::write(workspace.join("latest_reference.png"), b"reference-png").unwrap();
+        fs::write(workspace.join("latest_rendered.png"), b"rendered-png").unwrap();
+        fs::write(workspace.join("latest_overlay.png"), b"overlay-png").unwrap();
+
+        let server = ModatrixMcp::new(workspace.clone());
+        let bundle = server.get_latest_review_bundle().await.unwrap();
+        assert_eq!(bundle.content.len(), 4);
+
+        let feedback = FeedbackArgs {
+            project_id: "project-e2e".into(),
+            bundle_id: "bundle-e2e".into(),
+            region: "face.left_eye".into(),
+            severity: "high".into(),
+            comment: "The outer eyelid contour diverges from the reference.".into(),
+        };
+        let saved = server.submit_feedback(Parameters(feedback)).await.unwrap();
+        assert_eq!(saved.content.len(), 1);
+        let feedback_dir = workspace.join("feedback");
+        let files: Vec<_> = fs::read_dir(&feedback_dir).unwrap().collect();
+        assert_eq!(files.len(), 1);
+        let record: FeedbackRecord = serde_json::from_slice(&fs::read(files[0].as_ref().unwrap().path()).unwrap()).unwrap();
+        assert_eq!(record.bundle_id, "bundle-e2e");
+        assert_eq!(record.region, "face.left_eye");
+        fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[tokio::test]
+    async fn feedback_cannot_be_attached_to_a_different_bundle() {
+        let workspace = temp_workspace();
+        fs::write(
+            workspace.join("latest.json"),
+            br#"{"bundle_id":"current-bundle"}"#,
+        ).unwrap();
+        let server = ModatrixMcp::new(workspace.clone());
+        let feedback = FeedbackArgs {
+            project_id: "project".into(),
+            bundle_id: "stale-bundle".into(),
+            region: "body.left_arm".into(),
+            severity: "medium".into(),
+            comment: "stale feedback".into(),
+        };
+        assert!(server.submit_feedback(Parameters(feedback)).await.is_err());
+        fs::remove_dir_all(workspace).unwrap();
+    }
+}
