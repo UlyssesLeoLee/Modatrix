@@ -81,6 +81,7 @@ struct PreviewResponse {
     asset_id: Uuid,
     base_version: u64,
     operation_count: usize,
+    candidate_sha256: String,
     candidate: AssetDocument,
     status: &'static str,
 }
@@ -294,6 +295,7 @@ async fn preview_changeset(
         asset_id,
         base_version: request.base_version,
         operation_count: request.operations.len(),
+        candidate_sha256,
         candidate,
         status: "preview_ready",
     })))
@@ -307,6 +309,9 @@ async fn approve_changeset(
 ) -> Result<(StatusCode, Json<ApprovalReceipt>), ApiError> {
     if request.approved_by.trim().is_empty() || request.note.trim().is_empty() {
         return Err(ApiError::bad_request("approved_by and a non-empty approval note are required"));
+    }
+    if request.approved_by.len() > 128 || request.note.len() > 2_000 {
+        return Err(ApiError::bad_request("approval fields exceed their size limits"));
     }
     let supplied = headers.get("x-reviewer-token")
         .and_then(|value| value.to_str().ok())
