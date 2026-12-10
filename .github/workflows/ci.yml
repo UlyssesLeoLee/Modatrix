@@ -56,6 +56,9 @@ jobs:
       - name: Compile all workspace targets
         run: cargo build --workspace --all-features --all-targets
 
+      - name: Run API-Agent approval E2E
+        run: bash scripts/e2e-api-agent-approval.sh
+
       - name: Upload build metadata
         if: always()
         uses: actions/upload-artifact@v4
