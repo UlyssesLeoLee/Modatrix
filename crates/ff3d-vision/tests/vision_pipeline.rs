@@ -2,7 +2,7 @@ use ff3d_vision::{
     camera::{project, CameraModel, CalibrationInput, Correspondence},
     glb::load_glb_scene,
     raster::rasterize_triangles,
-    review::{analyze_silhouettes, run_review},
+    review::analyze_silhouettes,
 };
 use image::{GrayImage, Luma};
 use serde_json::json;
