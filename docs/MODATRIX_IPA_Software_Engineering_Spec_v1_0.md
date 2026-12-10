@@ -68,11 +68,11 @@ MODATRIX 是面向 3D 资产与动画制作的 AI 视觉审查、反馈和修改
 | FR-009 | API 与 Agent 之间使用 Bearer Token | P0 | 已实现 | 缺失、空值和错误 Token 均拒绝 |
 | FR-010 | API 和 Reviewer 使用不同凭证 | P0 | 已实现 | 服务启动时拒绝相同凭证 |
 | FR-011 | 资产与变更历史持久化 | P0 | 已实现基础 JSON 原子快照 | 服务重启后资产、历史、预览、审批和提交记录可恢复 |
-| FR-012 | GLB/GLTF 导入、编辑和无损导出 | P0 | 未实现 | 读写往返后 Mesh、材质、UV、Skin、Morph、Animation 清单一致 |
-| FR-013 | 多视角相机标定和 2D/3D 投影校准 | P0 | 未实现 | 正反侧及斜视图的标定、误差和置信度报告通过 |
-| FR-014 | 图像轮廓、边缘、关键点、深度和法线差异分析 | P0 | 未实现 | 固定相机下产生可复现的区域指标与差异图 |
-| FR-015 | MCP 将参考图、实际渲染图和差异图传入 ChatGPT | P0 | 未实现 | ChatGPT 工具调用返回三个独立 PNG 图像块 |
-| FR-016 | MCP 将 ChatGPT 反馈写入版本化 Review 数据 | P0 | 未实现 | 反馈绑定 review_id、asset_hash、region 和 severity |
+| FR-012 | GLB/GLTF 导入、编辑和无损导出 | P0 | 已实现静态场景导入；编辑与无损导出未实现 | 读写往返后 Mesh、材质、UV、Skin、Morph、Animation 清单一致 |
+| FR-013 | 多视角相机标定和 2D/3D 投影校准 | P0 | 已实现单视角外参细化；多视角未实现 | 正反侧及斜视图的标定、误差和置信度报告通过 |
+| FR-014 | 图像轮廓、边缘、关键点、深度和法线差异分析 | P0 | 已实现轮廓 IoU、Chamfer 和差异图；关键点/深度/法线未实现 | 固定相机下产生可复现的区域指标与差异图 |
+| FR-015 | MCP 将参考图、实际渲染图和差异图传入 ChatGPT | P0 | 已实现 MCP stdio/HTTP 图像块；ChatGPT 账号联调待验收 | ChatGPT 工具调用返回三个独立 PNG 图像块 |
+| FR-016 | MCP 将 ChatGPT 反馈写入版本化 Review 数据 | P0 | 已实现 bundle 绑定的结构化反馈文件；API 版本库集成未实现 | 反馈绑定 review_id、asset_hash、region 和 severity |
 | FR-017 | Bevy 桌面端加载真实 GLB 并提供相机、时间轴、选区与批注 | P1 | 原型 | 实际资产导入、选区和相机状态回归通过 |
 | FR-018 | GitHub Actions 执行格式、Lint、单元、集成和 E2E 测试 | P0 | 已配置 | CI 所有步骤通过并保留日志及测试产物 |
 
@@ -118,7 +118,7 @@ flowchart TD
     DOMAIN --> API
 ```
 
-当前实际实现：Domain、API、Agent、Bevy shell。Vision、MCP 和持久化存储仍为后续交付项，不因架构图出现而视为已实现。
+当前实际实现：Domain、API、Agent、JSON 快照持久化、单视角静态 GLB Vision、MCP stdio/HTTP 图像反馈、Bevy shell。多视角、动态模型评估、完整 GLB 往返和 ChatGPT 账号联调仍未通过验收。
 
 ### 3.2 Crate 划分
 
@@ -403,9 +403,9 @@ CI 通过是代码质量门槛，不等同于艺术质量、GLB 保真或完整�
 当前阻塞：
 
 1. API 当前为原子 JSON 快照，仍需强化并发写入、备份和灾难恢复。
-2. 资产域尚未与真实 GLB 完整双向映射。
-3. 视觉校准和实际模型渲染尚未集成。
-4. MCP 图片连接器尚未接入当前 Workspace。
+2. Vision 已能静态导入 GLB 并生成单视角轮廓差异；动态 Skin/Morph/Animation 和多视角校准未完成。
+3. MCP 已提供 Stdio/Streamable HTTP 图像块与反馈存储；ChatGPT 账号级真实联调未完成。
+4. MCP 反馈尚未自动进入 API 的持久化 Review 版本库。
 5. Bevy 桌面端尚未达到真实模型审查工作站的完成度。
 
 后续必须按「数据与安全 → GLB 往返 → Vision 校准 → MCP 图像反馈 → 桌面交互 → 全链路验收」推进。任何阶段未通过，都应保留真实状态，不得将未实现功能标记为完成。
