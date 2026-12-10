@@ -44,8 +44,9 @@ fn triangulate(indices: &[u32], mode: Mode) -> Result<Vec<[u32; 3]>> {
     let mut triangles = Vec::new();
     match mode {
         Mode::Triangles => {
-            ensure!(indices.len() % 3 == 0, "TRIANGLES index count must be divisible by 3");
-            for tri in indices.chunks_exact(3) {
+            let (triples, remainder) = indices.as_chunks::<3>();
+            ensure!(remainder.is_empty(), "TRIANGLES index count must be divisible by 3");
+            for tri in triples {
                 triangles.push([tri[0], tri[1], tri[2]]);
             }
         }
