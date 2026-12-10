@@ -288,7 +288,7 @@ async fn preview_changeset(
         asset_id,
         base_version: request.base_version,
         candidate: candidate.clone(),
-        idempotency_key: request.idempotency_key,
+        idempotency_key: request.idempotency_key.clone(),
         candidate_sha256,
     });
     Ok((StatusCode::CREATED, Json(PreviewResponse {
