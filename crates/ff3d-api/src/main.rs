@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     env,
+    fs::{self, OpenOptions},
+    io::Write,
     net::SocketAddr,
+    path::{Path, PathBuf},
     sync::{Arc, RwLock},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -21,11 +24,13 @@ use sha2::{Digest, Sha256};
 #[derive(Clone)]
 struct AppState {
     store: Arc<RwLock<Store>>,
+    store_path: Arc<PathBuf>,
     api_token: Arc<String>,
     reviewer_token: Arc<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Store {
     assets: HashMap<Uuid, AssetDocument>,
     history: HashMap<Uuid, Vec<AssetDocument>>,
@@ -35,7 +40,7 @@ struct Store {
     reviews: HashMap<Uuid, Vec<ReviewFrame>>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct PendingChangeSet {
     asset_id: Uuid,
     base_version: u64,
@@ -93,7 +98,7 @@ struct ApprovalRequest {
     note: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct ApprovalReceipt {
     approval_id: Uuid,
     changeset_id: Uuid,
@@ -102,7 +107,7 @@ struct ApprovalReceipt {
     candidate_sha256: String,
     approved_by: String,
     note: String,
-    status: &'static str,
+    status: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -112,7 +117,7 @@ struct CommitRequest {
     idempotency_key: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct CommitReceipt {
     commit_id: Uuid,
     asset_id: Uuid,
@@ -121,7 +126,7 @@ struct CommitReceipt {
     approved_by: String,
     idempotency_key: String,
     approval_id: Uuid,
-    status: &'static str,
+    status: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -146,6 +151,62 @@ impl ApiError {
     fn internal(message: impl Into<String>) -> Self {
         Self(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", message.into())
     }
+}
+
+fn load_store(path: &Path) -> Result<Store, ApiError> {
+    if !path.exists() {
+        return Ok(Store::default());
+    }
+    let bytes = fs::read(path).map_err(|error| ApiError::internal(format!("read store: {error}")))?;
+    let store: Store = serde_json::from_slice(&bytes)
+        .map_err(|error| ApiError::internal(format!("parse store: {error}")))?;
+    for (asset_id, asset) in &store.assets {
+        if *asset_id != asset.id {
+            return Err(ApiError::internal("persisted asset map key does not match asset id"));
+        }
+        asset.validate().map_err(|error| ApiError::internal(format!("invalid persisted asset: {error}")))?;
+        let latest_history = store.history.get(asset_id).and_then(|history| history.last())
+            .ok_or_else(|| ApiError::internal("persisted asset has no version history"))?;
+        if latest_history != asset {
+            return Err(ApiError::internal("persisted current asset differs from latest history entry"));
+        }
+    }
+    for pending in store.pending.values() {
+        pending.candidate.validate()
+            .map_err(|error| ApiError::internal(format!("invalid persisted candidate: {error}")))?;
+        if asset_hash(&pending.candidate)? != pending.candidate_sha256 {
+            return Err(ApiError::internal("persisted candidate SHA-256 mismatch"));
+        }
+    }
+    Ok(store)
+}
+
+fn persist_store(path: &Path, store: &Store) -> Result<(), ApiError> {
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|error| ApiError::internal(format!("create store directory: {error}")))?;
+    }
+    let bytes = serde_json::to_vec_pretty(store)
+        .map_err(|error| ApiError::internal(format!("serialize store: {error}")))?;
+    let temporary = path.with_extension(format!("tmp-{}", Uuid::new_v4()));
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temporary);
+        return Err(ApiError::internal(format!("write store snapshot: {error}")));
+    }
+    #[cfg(windows)]
+    if path.exists() {
+        fs::remove_file(path).map_err(|error| ApiError::internal(format!("replace old store snapshot: {error}")))?;
+    }
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(ApiError::internal(format!("publish store snapshot: {error}")));
+    }
+    Ok(())
 }
 
 impl IntoResponse for ApiError {
@@ -216,12 +277,15 @@ async fn create_asset(
 ) -> Result<(StatusCode, Json<AssetDocument>), ApiError> {
     asset.version = 1;
     asset.validate().map_err(|error| ApiError::bad_request(error.to_string()))?;
-    let mut store = state.store.write().map_err(|_| ApiError::internal("store lock poisoned"))?;
-    if store.assets.contains_key(&asset.id) {
+    let mut store_guard = state.store.write().map_err(|_| ApiError::internal("store lock poisoned"))?;
+    let mut candidate_store = store_guard.clone();
+    if candidate_store.assets.contains_key(&asset.id) {
         return Err(ApiError::conflict("asset id already exists"));
     }
-    store.history.insert(asset.id, vec![asset.clone()]);
-    store.assets.insert(asset.id, asset.clone());
+    candidate_store.history.insert(asset.id, vec![asset.clone()]);
+    candidate_store.assets.insert(asset.id, asset.clone());
+    persist_store(&state.store_path, &candidate_store)?;
+    *store_guard = candidate_store;
     Ok((StatusCode::CREATED, Json(asset)))
 }
 
@@ -258,8 +322,9 @@ async fn add_review(
     {
         return Err(ApiError::bad_request("camera values must be finite"));
     }
-    let mut store = state.store.write().map_err(|_| ApiError::internal("store lock poisoned"))?;
-    let asset = store.assets.get(&asset_id)
+    let mut store_guard = state.store.write().map_err(|_| ApiError::internal("store lock poisoned"))?;
+    let mut candidate_store = store_guard.clone();
+    let asset = candidate_store.assets.get(&asset_id)
         .ok_or_else(|| ApiError::not_found(format!("asset {asset_id}")))?;
     if asset.version != request.asset_version {
         return Err(ApiError::conflict("review references a stale asset version"));
@@ -278,7 +343,9 @@ async fn add_review(
         motion_time_ms: request.motion_time_ms,
         comment: request.comment,
     };
-    store.reviews.entry(asset_id).or_default().push(review.clone());
+    candidate_store.reviews.entry(asset_id).or_default().push(review.clone());
+    persist_store(&state.store_path, &candidate_store)?;
+    *store_guard = candidate_store;
     Ok((StatusCode::CREATED, Json(review)))
 }
 
@@ -293,8 +360,9 @@ async fn preview_changeset(
     if request.requested_by.trim().is_empty() || request.idempotency_key.trim().is_empty() {
         return Err(ApiError::bad_request("requested_by and idempotency_key are required"));
     }
-    let mut store = state.store.write().map_err(|_| ApiError::internal("store lock poisoned"))?;
-    let current = store.assets.get(&asset_id).cloned()
+    let mut store_guard = state.store.write().map_err(|_| ApiError::internal("store lock poisoned"))?;
+    let mut candidate_store = store_guard.clone();
+    let current = candidate_store.assets.get(&asset_id).cloned()
         .ok_or_else(|| ApiError::not_found(format!("asset {asset_id}")))?;
     if current.version != request.base_version {
         return Err(ApiError::conflict(format!(
@@ -306,7 +374,7 @@ async fn preview_changeset(
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
     let changeset_id = Uuid::new_v4();
     let candidate_sha256 = asset_hash(&candidate)?;
-    store.pending.insert(changeset_id, PendingChangeSet {
+    candidate_store.pending.insert(changeset_id, PendingChangeSet {
         asset_id,
         base_version: request.base_version,
         candidate: candidate.clone(),
@@ -323,6 +391,11 @@ async fn preview_changeset(
         candidate,
         status: "preview_ready",
     })))
+    .map(|response| {
+        persist_store(&state.store_path, &candidate_store)?;
+        *store_guard = candidate_store;
+        Ok(response)
+    })?
 }
 
 async fn approve_changeset(
@@ -344,13 +417,14 @@ async fn approve_changeset(
         return Err(ApiError(StatusCode::UNAUTHORIZED, "reviewer_unauthorized", "reviewer approval credential is invalid".into()));
     }
 
-    let mut store = state.store.write().map_err(|_| ApiError::internal("store lock poisoned"))?;
-    let pending = store.pending.get(&changeset_id).cloned()
+    let mut store_guard = state.store.write().map_err(|_| ApiError::internal("store lock poisoned"))?;
+    let mut candidate_store = store_guard.clone();
+    let pending = candidate_store.pending.get(&changeset_id).cloned()
         .ok_or_else(|| ApiError::not_found(format!("changeset {changeset_id}")))?;
     if pending.asset_id != asset_id {
         return Err(ApiError::bad_request("changeset does not belong to this asset"));
     }
-    let current = store.assets.get(&asset_id)
+    let current = candidate_store.assets.get(&asset_id)
         .ok_or_else(|| ApiError::not_found(format!("asset {asset_id}")))?;
     if current.version != pending.base_version {
         return Err(ApiError::conflict("asset changed after preview; create a new preview"));
@@ -367,9 +441,11 @@ async fn approve_changeset(
         candidate_sha256: pending.candidate_sha256,
         approved_by: request.approved_by,
         note: request.note,
-        status: "approved",
+        status: "approved".into(),
     };
-    store.approvals.insert(approval.approval_id, approval.clone());
+    candidate_store.approvals.insert(approval.approval_id, approval.clone());
+    persist_store(&state.store_path, &candidate_store)?;
+    *store_guard = candidate_store;
     Ok((StatusCode::CREATED, Json(approval)))
 }
 
@@ -381,14 +457,15 @@ async fn commit_changeset(
     if request.approved_by.trim().is_empty() || request.idempotency_key.trim().is_empty() {
         return Err(ApiError::bad_request("approved_by and idempotency_key are required"));
     }
-    let mut store = state.store.write().map_err(|_| ApiError::internal("store lock poisoned"))?;
-    if let Some(receipt) = store.commits.get(&request.idempotency_key) {
+    let mut store_guard = state.store.write().map_err(|_| ApiError::internal("store lock poisoned"))?;
+    let mut candidate_store = store_guard.clone();
+    if let Some(receipt) = candidate_store.commits.get(&request.idempotency_key) {
         if receipt.asset_id == asset_id && receipt.approval_id == request.approval_id {
             return Ok(Json(receipt.clone()));
         }
         return Err(ApiError::conflict("idempotency key was already used for another asset or approval"));
     }
-    let pending = store.pending.get(&changeset_id).cloned()
+    let pending = candidate_store.pending.get(&changeset_id).cloned()
         .ok_or_else(|| ApiError::not_found(format!("changeset {changeset_id}")))?;
     if pending.asset_id != asset_id {
         return Err(ApiError::bad_request("changeset does not belong to this asset"));
@@ -396,7 +473,7 @@ async fn commit_changeset(
     if pending.idempotency_key != request.idempotency_key {
         return Err(ApiError::conflict("idempotency key does not match preview"));
     }
-    let approval = store.approvals.get(&request.approval_id).cloned()
+    let approval = candidate_store.approvals.get(&request.approval_id).cloned()
         .ok_or_else(|| ApiError::conflict("a separately authenticated reviewer approval is required"))?;
     validate_approval_binding(
         &pending,
@@ -405,7 +482,7 @@ async fn commit_changeset(
         changeset_id,
         &request.approved_by,
     )?;
-    let current = store.assets.get(&asset_id).cloned()
+    let current = candidate_store.assets.get(&asset_id).cloned()
         .ok_or_else(|| ApiError::not_found(format!("asset {asset_id}")))?;
     if current.version != pending.base_version {
         return Err(ApiError::conflict("asset changed after preview; create a new preview"));
@@ -417,8 +494,8 @@ async fn commit_changeset(
         .ok_or_else(|| ApiError::conflict("asset version counter exhausted"))?;
     committed.validate().map_err(|error| ApiError::bad_request(error.to_string()))?;
     let new_version = committed.version;
-    store.assets.insert(asset_id, committed.clone());
-    store.history.entry(asset_id).or_default().push(committed);
+    candidate_store.assets.insert(asset_id, committed.clone());
+    candidate_store.history.entry(asset_id).or_default().push(committed);
     let receipt = CommitReceipt {
         commit_id: Uuid::new_v4(),
         asset_id,
@@ -427,10 +504,12 @@ async fn commit_changeset(
         approved_by: request.approved_by,
         idempotency_key: request.idempotency_key.clone(),
         approval_id: request.approval_id,
-        status: "committed",
+        status: "committed".into(),
     };
-    store.commits.insert(request.idempotency_key, receipt.clone());
-    store.pending.remove(&changeset_id);
+    candidate_store.commits.insert(request.idempotency_key, receipt.clone());
+    candidate_store.pending.remove(&changeset_id);
+    persist_store(&state.store_path, &candidate_store)?;
+    *store_guard = candidate_store;
     Ok(Json(receipt))
 }
 
@@ -467,8 +546,13 @@ async fn main() {
     assert!(token.len() >= 32, "FF3D_API_TOKEN must contain at least 32 characters");
     assert!(reviewer_token.len() >= 32, "FF3D_REVIEWER_TOKEN must contain at least 32 characters");
     assert_ne!(token, reviewer_token, "API and reviewer credentials must be distinct");
+    let store_path = PathBuf::from(
+        env::var("FF3D_STORE_PATH").unwrap_or_else(|_| "data/modatrix-store.json".into()),
+    );
+    let initial_store = load_store(&store_path).expect("load persisted MODATRIX store");
     let state = AppState {
-        store: Arc::new(RwLock::new(Store::default())),
+        store: Arc::new(RwLock::new(initial_store)),
+        store_path: Arc::new(store_path),
         api_token: Arc::new(token),
         reviewer_token: Arc::new(reviewer_token),
     };
