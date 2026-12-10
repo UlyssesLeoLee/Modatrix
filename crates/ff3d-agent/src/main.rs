@@ -362,7 +362,6 @@ async fn run_workflow(args: RunArgs) -> Result<()> {
                 };
                 preview = Some(api.preview(args.asset_id, &request).await?);
                 println!("{}", serde_json::to_string_pretty(preview.as_ref().unwrap())?);
-                println!("Approval is a separate human action. No asset was committed.");
             }
         }
     }
