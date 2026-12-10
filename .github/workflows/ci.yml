@@ -1,0 +1,70 @@
+name: Rust CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  quality:
+    name: Format, lint, test and build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Record toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Generate dependency lockfile
+        run: cargo generate-lockfile
+
+      - name: Check formatting
+        run: |
+          cargo fmt --all
+          cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Run unit and integration tests
+        run: cargo test --workspace --all-features --all-targets
+
+      - name: Compile all workspace targets
+        run: cargo build --workspace --all-features --all-targets
+
+      - name: Run API-Agent approval E2E
+        run: bash scripts/e2e-api-agent-approval.sh
+
+      - name: Upload build metadata
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: modatrix-rust-ci-metadata
+          path: |
+            Cargo.lock
+          if-no-files-found: ignore
+          retention-days: 14
