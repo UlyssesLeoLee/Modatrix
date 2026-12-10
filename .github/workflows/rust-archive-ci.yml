@@ -1,0 +1,45 @@
+name: MODATRIX Rust CI
+
+on:
+  push:
+    branches: ["main", "work/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Extract Rust source package
+        run: |
+          mkdir -p .build
+          tar -xJf releases/MODATRIX_Rust_V1.0.tar.xz -C .build
+      - name: Format
+        working-directory: .build/MODATRIX_Rust_V1.0
+        run: |
+          cargo fmt --all
+          cargo fmt --all -- --check
+      - name: Clippy
+        working-directory: .build/MODATRIX_Rust_V1.0
+        run: cargo clippy --all-targets --all-features
+      - name: Tests
+        working-directory: .build/MODATRIX_Rust_V1.0
+        run: cargo test --all-targets
+      - name: End-to-end fixture pipeline
+        working-directory: .build/MODATRIX_Rust_V1.0
+        run: cargo run --release -- e2e --fixtures fixtures/e2e --out artifacts
+      - name: Upload E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: modatrix-e2e
+          path: .build/MODATRIX_Rust_V1.0/artifacts/
+          if-no-files-found: ignore
