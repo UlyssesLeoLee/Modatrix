@@ -130,6 +130,7 @@ struct ErrorBody {
     message: String,
 }
 
+#[derive(Debug)]
 struct ApiError(StatusCode, &'static str, String);
 
 impl ApiError {
