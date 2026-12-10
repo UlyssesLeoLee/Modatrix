@@ -163,6 +163,27 @@ fn asset_hash(asset: &AssetDocument) -> Result<String, ApiError> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
+fn validate_approval_binding(
+    pending: &PendingChangeSet,
+    approval: &ApprovalReceipt,
+    asset_id: Uuid,
+    changeset_id: Uuid,
+    approved_by: &str,
+) -> Result<(), ApiError> {
+    if approval.asset_id != asset_id
+        || approval.changeset_id != changeset_id
+        || approval.base_version != pending.base_version
+        || approval.candidate_sha256 != pending.candidate_sha256
+        || approval.approved_by != approved_by
+        || asset_hash(&pending.candidate)? != approval.candidate_sha256
+    {
+        return Err(ApiError::conflict(
+            "approval does not match this exact candidate, asset, version and reviewer",
+        ));
+    }
+    Ok(())
+}
+
 async fn auth_middleware(
     State(state): State<AppState>,
     request: Request,
@@ -376,14 +397,13 @@ async fn commit_changeset(
     }
     let approval = store.approvals.get(&request.approval_id).cloned()
         .ok_or_else(|| ApiError::conflict("a separately authenticated reviewer approval is required"))?;
-    if approval.asset_id != asset_id || approval.changeset_id != changeset_id
-        || approval.base_version != pending.base_version
-        || approval.candidate_sha256 != pending.candidate_sha256
-        || approval.approved_by != request.approved_by
-        || asset_hash(&pending.candidate)? != approval.candidate_sha256
-    {
-        return Err(ApiError::conflict("approval does not match this exact candidate, asset, version and reviewer"));
-    }
+    validate_approval_binding(
+        &pending,
+        &approval,
+        asset_id,
+        changeset_id,
+        &request.approved_by,
+    )?;
     let current = store.assets.get(&asset_id).cloned()
         .ok_or_else(|| ApiError::not_found(format!("asset {asset_id}")))?;
     if current.version != pending.base_version {
@@ -470,5 +490,81 @@ mod tests {
         assert!(!constant_time_eq(token, b"0123456789abcdef0123456789abcdeg"));
         assert!(!constant_time_eq(token, b""));
         assert!(!constant_time_eq(b"", b""));
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending_and_approval() -> (PendingChangeSet, ApprovalReceipt) {
+        let asset: AssetDocument = serde_json::from_str(include_str!("../../../examples/demo_asset.json")).unwrap();
+        let asset_id = asset.id;
+        let changeset_id = Uuid::from_u128(99);
+        let hash = asset_hash(&asset).unwrap();
+        let pending = PendingChangeSet {
+            asset_id,
+            base_version: asset.version,
+            candidate: asset,
+            idempotency_key: "test-idempotency".into(),
+            candidate_sha256: hash.clone(),
+        };
+        let approval = ApprovalReceipt {
+            approval_id: Uuid::from_u128(100),
+            changeset_id,
+            asset_id,
+            base_version: pending.base_version,
+            candidate_sha256: hash,
+            approved_by: "human-reviewer".into(),
+            note: "reviewed".into(),
+            status: "approved",
+        };
+        (pending, approval)
+    }
+
+    #[test]
+    fn approval_is_bound_to_exact_candidate_and_reviewer() {
+        let (pending, approval) = pending_and_approval();
+        assert!(validate_approval_binding(
+            &pending,
+            &approval,
+            approval.asset_id,
+            approval.changeset_id,
+            "human-reviewer",
+        ).is_ok());
+        assert!(validate_approval_binding(
+            &pending,
+            &approval,
+            approval.asset_id,
+            approval.changeset_id,
+            "different-reviewer",
+        ).is_err());
+        assert!(validate_approval_binding(
+            &pending,
+            &approval,
+            Uuid::from_u128(101),
+            approval.changeset_id,
+            "human-reviewer",
+        ).is_err());
+    }
+
+    #[test]
+    fn approval_rejects_modified_candidate_hash() {
+        let (pending, mut approval) = pending_and_approval();
+        approval.candidate_sha256 = "0".repeat(64);
+        assert!(validate_approval_binding(
+            &pending,
+            &approval,
+            approval.asset_id,
+            approval.changeset_id,
+            "human-reviewer",
+        ).is_err());
+    }
+
+    #[test]
+    fn bearer_auth_fails_closed_for_empty_values() {
+        assert!(!constant_time_eq(b"", b""));
+        assert!(!constant_time_eq(b"nonempty-token", b""));
     }
 }
