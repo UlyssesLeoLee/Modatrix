@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Request, State},
-    http::{header::AUTHORIZATION, StatusCode},
+    http::{header::AUTHORIZATION, HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -16,11 +16,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
+use sha2::{Digest, Sha256};
 
 #[derive(Clone)]
 struct AppState {
     store: Arc<RwLock<Store>>,
     api_token: Arc<String>,
+    reviewer_token: Arc<String>,
 }
 
 #[derive(Default)]
@@ -28,6 +30,7 @@ struct Store {
     assets: HashMap<Uuid, AssetDocument>,
     history: HashMap<Uuid, Vec<AssetDocument>>,
     pending: HashMap<Uuid, PendingChangeSet>,
+    approvals: HashMap<Uuid, ApprovalReceipt>,
     commits: HashMap<String, CommitReceipt>,
     reviews: HashMap<Uuid, Vec<ReviewFrame>>,
 }
@@ -38,6 +41,7 @@ struct PendingChangeSet {
     base_version: u64,
     candidate: AssetDocument,
     idempotency_key: String,
+    candidate_sha256: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,7 +86,26 @@ struct PreviewResponse {
 }
 
 #[derive(Debug, Deserialize)]
+struct ApprovalRequest {
+    approved_by: String,
+    note: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ApprovalReceipt {
+    approval_id: Uuid,
+    changeset_id: Uuid,
+    asset_id: Uuid,
+    base_version: u64,
+    candidate_sha256: String,
+    approved_by: String,
+    note: String,
+    status: &'static str,
+}
+
+#[derive(Debug, Deserialize)]
 struct CommitRequest {
+    approval_id: Uuid,
     approved_by: String,
     idempotency_key: String,
 }
@@ -95,6 +118,7 @@ struct CommitReceipt {
     new_version: u64,
     approved_by: String,
     idempotency_key: String,
+    approval_id: Uuid,
     status: &'static str,
 }
 
@@ -127,20 +151,27 @@ impl IntoResponse for ApiError {
     }
 }
 
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn asset_hash(asset: &AssetDocument) -> Result<String, ApiError> {
+    let bytes = serde_json::to_vec(asset).map_err(|error| ApiError::internal(error.to_string()))?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
 async fn auth_middleware(
     State(state): State<AppState>,
     request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let expected = state.api_token.as_str();
-    if expected.is_empty() {
-        return Ok(next.run(request).await);
-    }
     let actual = request.headers()
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
         .unwrap_or_default();
-    if actual == format!("Bearer {expected}") {
+    if constant_time_eq(actual.as_bytes(), state.api_token.as_bytes()) {
         Ok(next.run(request).await)
     } else {
         Err(StatusCode::UNAUTHORIZED)
@@ -250,11 +281,13 @@ async fn preview_changeset(
     let candidate = current.apply_operations(&request.operations)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
     let changeset_id = Uuid::new_v4();
+    let candidate_sha256 = asset_hash(&candidate)?;
     store.pending.insert(changeset_id, PendingChangeSet {
         asset_id,
         base_version: request.base_version,
         candidate: candidate.clone(),
         idempotency_key: request.idempotency_key,
+        candidate_sha256,
     });
     Ok((StatusCode::CREATED, Json(PreviewResponse {
         changeset_id,
@@ -264,6 +297,51 @@ async fn preview_changeset(
         candidate,
         status: "preview_ready",
     })))
+}
+
+async fn approve_changeset(
+    State(state): State<AppState>,
+    Path((asset_id, changeset_id)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(request): Json<ApprovalRequest>,
+) -> Result<(StatusCode, Json<ApprovalReceipt>), ApiError> {
+    if request.approved_by.trim().is_empty() || request.note.trim().is_empty() {
+        return Err(ApiError::bad_request("approved_by and a non-empty approval note are required"));
+    }
+    let supplied = headers.get("x-reviewer-token")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if !constant_time_eq(supplied.as_bytes(), state.reviewer_token.as_bytes()) {
+        return Err(ApiError(StatusCode::UNAUTHORIZED, "reviewer_unauthorized", "reviewer approval credential is invalid".into()));
+    }
+
+    let mut store = state.store.write().map_err(|_| ApiError::internal("store lock poisoned"))?;
+    let pending = store.pending.get(&changeset_id).cloned()
+        .ok_or_else(|| ApiError::not_found(format!("changeset {changeset_id}")))?;
+    if pending.asset_id != asset_id {
+        return Err(ApiError::bad_request("changeset does not belong to this asset"));
+    }
+    let current = store.assets.get(&asset_id)
+        .ok_or_else(|| ApiError::not_found(format!("asset {asset_id}")))?;
+    if current.version != pending.base_version {
+        return Err(ApiError::conflict("asset changed after preview; create a new preview"));
+    }
+    if asset_hash(&pending.candidate)? != pending.candidate_sha256 {
+        return Err(ApiError::conflict("candidate hash changed after preview"));
+    }
+
+    let approval = ApprovalReceipt {
+        approval_id: Uuid::new_v4(),
+        changeset_id,
+        asset_id,
+        base_version: pending.base_version,
+        candidate_sha256: pending.candidate_sha256,
+        approved_by: request.approved_by,
+        note: request.note,
+        status: "approved",
+    };
+    store.approvals.insert(approval.approval_id, approval.clone());
+    Ok((StatusCode::CREATED, Json(approval)))
 }
 
 async fn commit_changeset(
@@ -276,10 +354,10 @@ async fn commit_changeset(
     }
     let mut store = state.store.write().map_err(|_| ApiError::internal("store lock poisoned"))?;
     if let Some(receipt) = store.commits.get(&request.idempotency_key) {
-        if receipt.asset_id == asset_id {
+        if receipt.asset_id == asset_id && receipt.approval_id == request.approval_id {
             return Ok(Json(receipt.clone()));
         }
-        return Err(ApiError::conflict("idempotency key was already used for another asset"));
+        return Err(ApiError::conflict("idempotency key was already used for another asset or approval"));
     }
     let pending = store.pending.get(&changeset_id).cloned()
         .ok_or_else(|| ApiError::not_found(format!("changeset {changeset_id}")))?;
@@ -289,6 +367,16 @@ async fn commit_changeset(
     if pending.idempotency_key != request.idempotency_key {
         return Err(ApiError::conflict("idempotency key does not match preview"));
     }
+    let approval = store.approvals.get(&request.approval_id).cloned()
+        .ok_or_else(|| ApiError::conflict("a separately authenticated reviewer approval is required"))?;
+    if approval.asset_id != asset_id || approval.changeset_id != changeset_id
+        || approval.base_version != pending.base_version
+        || approval.candidate_sha256 != pending.candidate_sha256
+        || approval.approved_by != request.approved_by
+        || asset_hash(&pending.candidate)? != approval.candidate_sha256
+    {
+        return Err(ApiError::conflict("approval does not match this exact candidate, asset, version and reviewer"));
+    }
     let current = store.assets.get(&asset_id).cloned()
         .ok_or_else(|| ApiError::not_found(format!("asset {asset_id}")))?;
     if current.version != pending.base_version {
@@ -297,7 +385,8 @@ async fn commit_changeset(
 
     let previous_version = current.version;
     let mut committed = pending.candidate;
-    committed.version = previous_version + 1;
+    committed.version = previous_version.checked_add(1)
+        .ok_or_else(|| ApiError::conflict("asset version counter exhausted"))?;
     committed.validate().map_err(|error| ApiError::bad_request(error.to_string()))?;
     store.assets.insert(asset_id, committed.clone());
     store.history.entry(asset_id).or_default().push(committed);
@@ -305,9 +394,10 @@ async fn commit_changeset(
         commit_id: Uuid::new_v4(),
         asset_id,
         previous_version,
-        new_version: previous_version + 1,
+        new_version: committed.version,
         approved_by: request.approved_by,
         idempotency_key: request.idempotency_key.clone(),
+        approval_id: request.approval_id,
         status: "committed",
     };
     store.commits.insert(request.idempotency_key, receipt.clone());
@@ -324,6 +414,10 @@ fn build_router(state: AppState) -> Router {
         .route("/api/v1/assets/{asset_id}/reviews", post(add_review))
         .route("/api/v1/assets/{asset_id}/changesets/preview", post(preview_changeset))
         .route(
+            "/api/v1/assets/{asset_id}/changesets/{changeset_id}/approve",
+            post(approve_changeset),
+        )
+        .route(
             "/api/v1/assets/{asset_id}/changesets/{changeset_id}/commit",
             post(commit_changeset),
         )
@@ -339,10 +433,15 @@ async fn main() {
 
     let host = env::var("FF3D_API_HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let port = env::var("FF3D_API_PORT").ok().and_then(|value| value.parse().ok()).unwrap_or(8080);
-    let token = env::var("FF3D_API_TOKEN").unwrap_or_else(|_| "dev-insecure-token".into());
+    let token = env::var("FF3D_API_TOKEN").expect("FF3D_API_TOKEN must be configured; no insecure default is allowed");
+    let reviewer_token = env::var("FF3D_REVIEWER_TOKEN").expect("FF3D_REVIEWER_TOKEN must be configured");
+    assert!(token.len() >= 32, "FF3D_API_TOKEN must contain at least 32 characters");
+    assert!(reviewer_token.len() >= 32, "FF3D_REVIEWER_TOKEN must contain at least 32 characters");
+    assert_ne!(token, reviewer_token, "API and reviewer credentials must be distinct");
     let state = AppState {
         store: Arc::new(RwLock::new(Store::default())),
         api_token: Arc::new(token),
+        reviewer_token: Arc::new(reviewer_token),
     };
     let app = build_router(state);
     let address: SocketAddr = format!("{host}:{port}").parse().expect("valid bind address");
