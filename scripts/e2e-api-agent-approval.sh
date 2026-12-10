@@ -21,23 +21,27 @@ export FF3D_API_PORT="$API_PORT"
 export FF3D_API_TOKEN="$API_TOKEN"
 export FF3D_REVIEWER_TOKEN="$REVIEWER_TOKEN"
 export FF3D_API_URL="http://127.0.0.1:$API_PORT"
+export FF3D_STORE_PATH="$WORK_DIR/modatrix-store.json"
 
-./target/debug/ff3d-api >"$WORK_DIR/api.log" 2>&1 &
-API_PID=$!
-
-ready=0
-for _ in $(seq 1 50); do
-  if curl --silent --fail -H "Authorization: Bearer $API_TOKEN" "$FF3D_API_URL/api/v1/health" >/dev/null; then
-    ready=1
-    break
+start_api() {
+  ./target/debug/ff3d-api >>"$WORK_DIR/api.log" 2>&1 &
+  API_PID=$!
+  local ready=0
+  for _ in $(seq 1 50); do
+    if curl --silent --fail -H "Authorization: Bearer $API_TOKEN" "$FF3D_API_URL/api/v1/health" >/dev/null; then
+      ready=1
+      break
+    fi
+    sleep 0.2
+  done
+  if [[ "$ready" != "1" ]]; then
+    cat "$WORK_DIR/api.log"
+    echo "API did not become ready" >&2
+    exit 1
   fi
-  sleep 0.2
-done
-if [[ "$ready" != "1" ]]; then
-  cat "$WORK_DIR/api.log"
-  echo "API did not become ready" >&2
-  exit 1
-fi
+}
+
+start_api
 
 curl --silent --show-error --fail \
   -H "Authorization: Bearer $API_TOKEN" \
@@ -90,7 +94,21 @@ curl --silent --show-error --fail \
 [[ "$(jq -er '.meshes[0].vertices[1].weights[0]' "$WORK_DIR/final-asset.json")" == "0.25" ]]
 [[ "$(jq -er '.meshes[0].vertices[1].weights[1]' "$WORK_DIR/final-asset.json")" == "0.75" ]]
 
-echo "MODATRIX API-Agent approval E2E: PASS"
+# Prove that committed assets, version history and approval records survive process restart.
+kill "$API_PID"
+wait "$API_PID" 2>/dev/null || true
+API_PID=""
+start_api
+curl --silent --show-error --fail \
+  -H "Authorization: Bearer $API_TOKEN" \
+  "$FF3D_API_URL/api/v1/assets/11111111-1111-4111-8111-111111111111/history" >"$WORK_DIR/history.json"
+[[ "$(jq -er 'length' "$WORK_DIR/history.json")" == "2" ]]
+curl --silent --show-error --fail \
+  -H "Authorization: Bearer $API_TOKEN" \
+  "$FF3D_API_URL/api/v1/assets/11111111-1111-4111-8111-111111111111" >"$WORK_DIR/recovered-asset.json"
+[[ "$(jq -er '.version' "$WORK_DIR/recovered-asset.json")" == "2" ]]
+
+echo "MODATRIX API-Agent approval + persistence E2E: PASS"
 echo "changeset=$CHANGESET_ID"
 echo "approval=$APPROVAL_ID"
 echo "candidate_sha256=$CANDIDATE_HASH"
