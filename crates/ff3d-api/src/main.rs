@@ -480,7 +480,7 @@ async fn main() {
 
 
 #[cfg(test)]
-mod tests {
+mod auth_tests {
     use super::constant_time_eq;
 
     #[test]
