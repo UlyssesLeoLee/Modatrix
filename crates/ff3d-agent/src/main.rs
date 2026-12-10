@@ -315,7 +315,6 @@ async fn run_workflow(args: RunArgs) -> Result<()> {
     let llm_client = Client::builder().build()?;
     let mut asset: Option<AssetDocument> = None;
     let mut operations: Option<Vec<EditOperation>> = None;
-    let mut preview: Option<PreviewResponse> = None;
     let graph = WorkflowGraph::review_to_preview();
 
     for stage in graph.topological_order()? {
@@ -360,8 +359,8 @@ async fn run_workflow(args: RunArgs) -> Result<()> {
                     idempotency_key: args.idempotency_key.clone().unwrap_or_else(|| Uuid::new_v4().to_string()),
                     operations: operations.take().context("planner did not produce operations")?,
                 };
-                preview = Some(api.preview(args.asset_id, &request).await?);
-                println!("{}", serde_json::to_string_pretty(preview.as_ref().unwrap())?);
+                let preview = api.preview(args.asset_id, &request).await?;
+                println!("{}", serde_json::to_string_pretty(&preview)?);
             }
         }
     }
