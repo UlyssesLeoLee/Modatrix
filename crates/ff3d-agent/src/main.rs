@@ -176,7 +176,7 @@ struct PreviewRequest {
     operations: Vec<EditOperation>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct PreviewResponse {
     changeset_id: Uuid,
     asset_id: Uuid,
@@ -194,7 +194,7 @@ struct ApprovalRequest {
     note: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct ApprovalReceipt {
     approval_id: Uuid,
     changeset_id: Uuid,
@@ -213,7 +213,7 @@ struct CommitRequest {
     idempotency_key: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct CommitReceipt {
     commit_id: Uuid,
     asset_id: Uuid,
