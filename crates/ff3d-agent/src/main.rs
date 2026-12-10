@@ -182,6 +182,8 @@ struct PreviewResponse {
     asset_id: Uuid,
     base_version: u64,
     operation_count: usize,
+    idempotency_key: String,
+    candidate_sha256: String,
     candidate: AssetDocument,
     status: String,
 }
