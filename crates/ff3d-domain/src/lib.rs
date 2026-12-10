@@ -280,7 +280,7 @@ impl AssetDocument {
                     }
                     sum += f64::from(influence.weight);
                 }
-                if sum <= f32::EPSILON {
+                if sum <= f64::from(f32::EPSILON) {
                     return Err(DomainError::InvalidOperation("influence weights must have a positive sum".into()));
                 }
 
