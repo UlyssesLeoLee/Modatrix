@@ -601,7 +601,7 @@ mod tests {
             candidate_sha256: hash,
             approved_by: "human-reviewer".into(),
             note: "reviewed".into(),
-            status: "approved",
+            status: "approved".into(),
         };
         (pending, approval)
     }
