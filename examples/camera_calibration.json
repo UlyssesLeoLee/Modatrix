@@ -1,0 +1,23 @@
+{
+  "camera": {
+    "width": 1024,
+    "height": 1024,
+    "fx": 500.0,
+    "fy": 500.0,
+    "cx": 512.0,
+    "cy": 512.0,
+    "rvec": [0.0, 0.0, 0.0],
+    "tvec": [0.0, 0.0, 0.0],
+    "near": 0.01
+  },
+  "correspondences": [
+    {"id":"p00","world":[-1.0,-1.0,5.0],"image":[412.0,612.0],"confidence":1.0,"visible":true},
+    {"id":"p01","world":[1.0,-1.0,5.0],"image":[612.0,612.0],"confidence":1.0,"visible":true},
+    {"id":"p02","world":[0.0,1.0,5.0],"image":[512.0,412.0],"confidence":1.0,"visible":true},
+    {"id":"p03","world":[-0.5,0.0,5.0],"image":[462.0,512.0],"confidence":1.0,"visible":true},
+    {"id":"p04","world":[0.5,0.0,5.0],"image":[562.0,512.0],"confidence":1.0,"visible":true},
+    {"id":"p05","world":[0.0,-0.5,5.0],"image":[512.0,562.0],"confidence":1.0,"visible":true}
+  ],
+  "max_iterations": 30,
+  "huber_delta_px": 3.0
+}
