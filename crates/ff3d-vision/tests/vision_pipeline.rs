@@ -157,7 +157,7 @@ fn review_cli_creates_manifest_reference_render_and_overlay() {
     rendered.save(&reference).unwrap();
     fs::write(&calibration, serde_json::to_vec_pretty(&calibration_input(camera())).unwrap()).unwrap();
 
-    let result = Command::new(env!("CARGO_BIN_EXE_modatrix-vision"))
+    let result = Command::new(std::env::var("CARGO_BIN_EXE_modatrix-vision").unwrap())
         .args(["review", "--model"])
         .arg(&model)
         .arg("--reference")
