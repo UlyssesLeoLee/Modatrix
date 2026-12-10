@@ -129,12 +129,12 @@ impl AssetDocument {
         }
 
         for (index, joint) in self.skeleton.joints.iter().enumerate() {
-            if let Some(parent) = joint.parent_index {
-                if parent >= self.skeleton.joints.len() || parent == index {
-                    return Err(DomainError::InvalidAsset(format!(
-                        "joint {index} has invalid parent index {parent}"
-                    )));
-                }
+            if let Some(parent) = joint.parent_index
+                && (parent >= self.skeleton.joints.len() || parent == index)
+            {
+                return Err(DomainError::InvalidAsset(format!(
+                    "joint {index} has invalid parent index {parent}"
+                )));
             }
             if !finite3(joint.rest_translation) || !finite4(joint.rest_rotation) {
                 return Err(DomainError::InvalidAsset(format!("joint {index} contains non-finite values")));
