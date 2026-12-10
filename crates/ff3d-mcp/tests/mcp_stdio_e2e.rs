@@ -39,7 +39,7 @@ fn stdio_mcp_exposes_images_and_persists_chatgpt_feedback() {
     fs::write(workspace.join("latest_rendered.png"), b"rendered-png").unwrap();
     fs::write(workspace.join("latest_overlay.png"), b"overlay-png").unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ff3d-mcp"))
+    let mut child = Command::new(std::env::var("CARGO_BIN_EXE_ff3d-mcp").unwrap())
         .arg("--workspace")
         .arg(&workspace)
         .arg("stdio")
