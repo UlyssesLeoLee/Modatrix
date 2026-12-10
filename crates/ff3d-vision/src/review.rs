@@ -1,5 +1,5 @@
 use anyhow::{ensure, Context, Result};
-use image::{GrayImage, Luma, Rgba, RgbaImage};
+use image::{GrayImage, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
